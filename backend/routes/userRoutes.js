@@ -1,198 +1,161 @@
+import crypto from 'crypto';
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import expressAsyncHandler from 'express-async-handler';
-import jwt from 'jsonwebtoken';
 import User from '../models/userModel.js';
-import { isAuth, isAdmin, generateToken, baseUrl, mailgun } from '../utils.js';
+import config from '../config.js';
+import { isAuth, isAdmin, publicUser } from '../lib/auth.js';
+import { sendMail, resetPasswordEmail } from '../lib/mailer.js';
+import { validate, schemas } from '../middleware/validate.js';
 
-const userRouter = express.Router();
+const RESET_TTL_MS = 60 * 60 * 1000;
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
-userRouter.get(
-  '/',
-  isAuth,
-  isAdmin,
-  expressAsyncHandler(async (req, res) => {
-    const users = await User.find({});
-    res.send(users);
-  })
-);
+export default function userRoutes({ authLimiter }) {
+  const userRouter = express.Router();
 
-userRouter.get(
-  '/:id',
-  isAuth,
-  isAdmin,
-  expressAsyncHandler(async (req, res) => {
-    const user = await User.findById(req.params.id);
-    if (user) {
-      res.send(user);
-    } else {
-      res.status(404).send({ message: 'User Not Found' });
-    }
-  })
-);
+  userRouter.get(
+    '/',
+    isAuth,
+    isAdmin,
+    expressAsyncHandler(async (req, res) => {
+      const users = await User.find({}).sort({ createdAt: -1 });
+      res.send(users);
+    })
+  );
 
-userRouter.put(
-  '/profile',
-  isAuth,
-  expressAsyncHandler(async (req, res) => {
-    const user = await User.findById(req.user._id);
-    if (user) {
-      user.name = req.body.name || user.name;
-      user.email = req.body.email || user.email;
-      if (req.body.password) {
-        user.password = bcrypt.hashSync(req.body.password, 8);
+  userRouter.put(
+    '/profile',
+    isAuth,
+    validate(schemas.profile),
+    expressAsyncHandler(async (req, res) => {
+      const user = await User.findById(req.user._id);
+      if (!user) return res.status(404).send({ message: 'User not found' });
+      if (req.body.email && req.body.email !== user.email) {
+        const taken = await User.exists({ email: req.body.email });
+        if (taken) return res.status(400).send({ message: 'Email is already registered' });
+        user.email = req.body.email;
       }
-
+      if (req.body.name) user.name = req.body.name;
+      if (req.body.password) user.password = bcrypt.hashSync(req.body.password, 10);
       const updatedUser = await user.save();
-      res.send({
-        _id: updatedUser._id,
-        name: updatedUser.name,
-        email: updatedUser.email,
-        isAdmin: updatedUser.isAdmin,
-        token: generateToken(updatedUser),
-      });
-    } else {
-      res.status(404).send({ message: 'User not found' });
-    }
-  })
-);
+      return res.send(publicUser(updatedUser));
+    })
+  );
 
-userRouter.post(
-  '/forget-password',
-  expressAsyncHandler(async (req, res) => {
-    const user = await User.findOne({ email: req.body.email });
+  userRouter.post(
+    '/signin',
+    authLimiter,
+    validate(schemas.signin),
+    expressAsyncHandler(async (req, res) => {
+      const user = await User.findOne({ email: req.body.email });
+      if (user && bcrypt.compareSync(req.body.password, user.password)) {
+        return res.send(publicUser(user));
+      }
+      return res.status(401).send({ message: 'Invalid email or password' });
+    })
+  );
 
-    if (user) {
-      const token = jwt.sign({ _id: user._id }, process.env.JWT_SECRET, {
-        expiresIn: '3h',
+  userRouter.post(
+    '/signup',
+    authLimiter,
+    validate(schemas.signup),
+    expressAsyncHandler(async (req, res) => {
+      if (await User.exists({ email: req.body.email })) {
+        return res.status(400).send({ message: 'Email is already registered' });
+      }
+      const user = await new User({
+        name: req.body.name,
+        email: req.body.email,
+        password: bcrypt.hashSync(req.body.password, 10),
+      }).save();
+      return res.status(201).send(publicUser(user));
+    })
+  );
+
+  // Always answers the same way so the endpoint cannot be used to discover
+  // which emails have accounts.
+  userRouter.post(
+    '/forget-password',
+    authLimiter,
+    validate(schemas.forgetPassword),
+    expressAsyncHandler(async (req, res) => {
+      const user = await User.findOne({ email: req.body.email });
+      if (user) {
+        const token = crypto.randomBytes(32).toString('hex');
+        user.resetTokenHash = hashToken(token);
+        user.resetTokenExpires = new Date(Date.now() + RESET_TTL_MS);
+        await user.save();
+        const base = config.baseUrl || `${req.protocol}://${req.get('host')}`;
+        await sendMail(resetPasswordEmail(user, `${base}/reset-password/${token}`));
+      }
+      res.send({ message: 'If an account exists for that email, a reset link has been sent.' });
+    })
+  );
+
+  userRouter.post(
+    '/reset-password',
+    authLimiter,
+    validate(schemas.resetPassword),
+    expressAsyncHandler(async (req, res) => {
+      const user = await User.findOne({
+        resetTokenHash: hashToken(req.body.token),
+        resetTokenExpires: { $gt: new Date() },
       });
-      user.resetToken = token;
+      if (!user) return res.status(400).send({ message: 'Reset link is invalid or has expired' });
+      user.password = bcrypt.hashSync(req.body.password, 10);
+      user.resetTokenHash = undefined;
+      user.resetTokenExpires = undefined;
       await user.save();
+      return res.send({ message: 'Password updated. You can sign in now.' });
+    })
+  );
 
-      //reset link
-      console.log(`${baseUrl()}/reset-password/${token}`);
+  userRouter.get(
+    '/:id',
+    isAuth,
+    isAdmin,
+    expressAsyncHandler(async (req, res) => {
+      const user = await User.findById(req.params.id);
+      if (!user) return res.status(404).send({ message: 'User Not Found' });
+      return res.send(user);
+    })
+  );
 
-      mailgun()
-        .messages()
-        .send(
-          {
-            from: 'Amazona <me@mg.yourdomain.com>',
-            to: `${user.name} <${user.email}>`,
-            subject: `Reset Password`,
-            html: ` 
-             <p>Please Click the following link to reset your password:</p> 
-             <a href="${baseUrl()}/reset-password/${token}"}>Reset Password</a>
-             `,
-          },
-          (error, body) => {
-            console.log(error);
-            console.log(body);
-          }
-        );
-      res.send({ message: 'We sent reset password link to your email.' });
-    } else {
-      res.status(404).send({ message: 'User not found' });
-    }
-  })
-);
-
-userRouter.post(
-  '/reset-password',
-  expressAsyncHandler(async (req, res) => {
-    jwt.verify(req.body.token, process.env.JWT_SECRET, async (err, decode) => {
-      if (err) {
-        res.status(401).send({ message: 'Invalid Token' });
-      } else {
-        const user = await User.findOne({ resetToken: req.body.token });
-        if (user) {
-          if (req.body.password) {
-            user.password = bcrypt.hashSync(req.body.password, 8);
-            await user.save();
-            res.send({
-              message: 'Password reseted successfully',
-            });
-          }
-        } else {
-          res.status(404).send({ message: 'User not found' });
-        }
+  userRouter.put(
+    '/:id',
+    isAuth,
+    isAdmin,
+    validate(schemas.adminUserUpdate),
+    expressAsyncHandler(async (req, res) => {
+      const user = await User.findById(req.params.id);
+      if (!user) return res.status(404).send({ message: 'User Not Found' });
+      if (req.body.email !== user.email && (await User.exists({ email: req.body.email }))) {
+        return res.status(400).send({ message: 'Email is already registered' });
       }
-    });
-  })
-);
-
-userRouter.put(
-  '/:id',
-  isAuth,
-  isAdmin,
-  expressAsyncHandler(async (req, res) => {
-    const user = await User.findById(req.params.id);
-    if (user) {
-      user.name = req.body.name || user.name;
-      user.email = req.body.email || user.email;
-      user.isAdmin = Boolean(req.body.isAdmin);
+      if (user._id.toString() === req.user._id && !req.body.isAdmin) {
+        return res.status(400).send({ message: 'You cannot remove your own admin role' });
+      }
+      user.name = req.body.name;
+      user.email = req.body.email;
+      user.isAdmin = req.body.isAdmin;
       const updatedUser = await user.save();
-      res.send({ message: 'User Updated', user: updatedUser });
-    } else {
-      res.status(404).send({ message: 'User Not Found' });
-    }
-  })
-);
+      return res.send({ message: 'User Updated', user: updatedUser });
+    })
+  );
 
-userRouter.delete(
-  '/:id',
-  isAuth,
-  isAdmin,
-  expressAsyncHandler(async (req, res) => {
-    const user = await User.findById(req.params.id);
-    if (user) {
-      if (user.email === 'admin@example.com') {
-        res.status(400).send({ message: 'Can Not Delete Admin User' });
-        return;
-      }
-      await user.remove();
-      res.send({ message: 'User Deleted' });
-    } else {
-      res.status(404).send({ message: 'User Not Found' });
-    }
-  })
-);
-userRouter.post(
-  '/signin',
-  expressAsyncHandler(async (req, res) => {
-    const user = await User.findOne({ email: req.body.email });
-    if (user) {
-      if (bcrypt.compareSync(req.body.password, user.password)) {
-        res.send({
-          _id: user._id,
-          name: user.name,
-          email: user.email,
-          isAdmin: user.isAdmin,
-          token: generateToken(user),
-        });
-        return;
-      }
-    }
-    res.status(401).send({ message: 'Invalid email or password' });
-  })
-);
+  userRouter.delete(
+    '/:id',
+    isAuth,
+    isAdmin,
+    expressAsyncHandler(async (req, res) => {
+      const user = await User.findById(req.params.id);
+      if (!user) return res.status(404).send({ message: 'User Not Found' });
+      if (user.isAdmin) return res.status(400).send({ message: 'Admin users cannot be deleted' });
+      await user.deleteOne();
+      return res.send({ message: 'User Deleted' });
+    })
+  );
 
-userRouter.post(
-  '/signup',
-  expressAsyncHandler(async (req, res) => {
-    const newUser = new User({
-      name: req.body.name,
-      email: req.body.email,
-      password: bcrypt.hashSync(req.body.password),
-    });
-    const user = await newUser.save();
-    res.send({
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      isAdmin: user.isAdmin,
-      token: generateToken(user),
-    });
-  })
-);
-
-export default userRouter;
+  return userRouter;
+}

@@ -37,6 +37,8 @@ const orderSchema = new mongoose.Schema(
       status: String,
       update_time: String,
       email_address: String,
+      // 'paypal' (verified server-side) or 'demo' (sandbox, no money moved)
+      provider: String,
     },
     itemsPrice: { type: Number, required: true },
     shippingPrice: { type: Number, required: true },

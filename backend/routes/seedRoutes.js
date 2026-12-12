@@ -1,15 +1,25 @@
 import express from 'express';
-import Product from '../models/productModel.js';
-import data from '../data.js';
-import User from '../models/userModel.js';
+import expressAsyncHandler from 'express-async-handler';
+import config from '../config.js';
+import { isAuth, isAdmin } from '../lib/auth.js';
+import { seedDatabase } from '../seed.js';
 
 const seedRouter = express.Router();
 
-seedRouter.get('/', async (req, res) => {
-  await Product.remove({});
-  const createdProducts = await Product.insertMany(data.products);
-  await User.remove({});
-  const createdUsers = await User.insertMany(data.users);
-  res.send({ createdProducts, createdUsers });
-});
+// Resets the catalogue, users and sample orders. Admin only, and disabled in
+// production unless ALLOW_SEED_ROUTE=true. For a fresh database use
+// `npm run seed` instead (there is no admin to sign in with yet).
+seedRouter.post(
+  '/',
+  isAuth,
+  isAdmin,
+  expressAsyncHandler(async (req, res) => {
+    if (!config.allowSeedRoute) {
+      return res.status(403).send({ message: 'Seeding is disabled on this server' });
+    }
+    const result = await seedDatabase();
+    return res.send({ message: 'Database reseeded', ...result });
+  })
+);
+
 export default seedRouter;
