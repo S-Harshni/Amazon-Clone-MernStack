@@ -1,59 +1,53 @@
-// In-browser stand-in for the Express + MongoDB backend, used for the static
-// GitHub Pages demo (REACT_APP_DEMO=true). It mirrors the routes in
-// backend/routes/* and keeps its data in localStorage, so every visitor gets
-// their own sandboxed store. The real backend is unchanged.
+// In-browser stand-in for the Express + MongoDB API, used for the static
+// GitHub Pages demo (VITE_DEMO=true). It mirrors backend/routes/* — including
+// server-side pricing from the catalogue, owner checks, admin guards and the
+// labelled demo payment — and keeps data in localStorage, so every visitor gets
+// a private sandbox. The real backend is unchanged.
 import axios from 'axios';
-import seedProducts from './demoSeed.json';
+import { catalog, sampleUsers } from '@shared/catalog.js';
+import { calcPrices, PAYMENT_METHODS } from '@shared/pricing.js';
 
-const DB_KEY = 'amazona-demo-db-v2';
-const PUBLIC_URL = process.env.PUBLIC_URL || '';
-const PAGE_SIZE = 3;
+export const isDemo = import.meta.env.VITE_DEMO === 'true';
+
+const DB_KEY = 'loomline-demo-db-v1';
+const DEMO_PASSWORD = '123456';
+const SEARCH_PAGE_SIZE = 8;
+const ADMIN_PAGE_SIZE = 10;
 
 const now = () => new Date().toISOString();
 const newId = () =>
-  Date.now().toString(16) + Math.random().toString(16).slice(2, 10);
+  (Date.now().toString(16) + Math.random().toString(16).slice(2) + '000000000000000000000000').slice(0, 24);
 
-function seed() {
-  const createdAt = now();
-  return {
-    users: [
-      { _id: 'u1', name: 'Admin', email: 'admin@example.com', password: '123456', isAdmin: true, createdAt },
-      { _id: 'u2', name: 'John', email: 'user@example.com', password: '123456', isAdmin: false, createdAt },
-    ],
-    products: seedProducts.map((p) => ({
-      ...p,
-      image: PUBLIC_URL + p.image,
-      createdAt,
-      updatedAt: createdAt,
-    })),
-    orders: sampleOrders(),
-  };
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
 }
 
-// A couple of weeks of paid sample orders so the admin dashboard has data.
-function sampleOrders() {
-  const products = seedProducts.map((p) => ({ ...p, image: PUBLIC_URL + p.image }));
+function sampleOrders(products, shopperId) {
   const orders = [];
   let n = 0;
-  for (let daysAgo = 13; daysAgo >= 1; daysAgo--) {
+  for (let daysAgo = 13; daysAgo >= 1; daysAgo -= 1) {
     const count = 1 + ((daysAgo * 7) % 3);
-    for (let k = 0; k < count; k++) {
+    for (let k = 0; k < count; k += 1) {
       const p = products[(daysAgo + k) % products.length];
-      const qty = 1 + ((daysAgo + k) % 2);
-      const itemsPrice = p.price * qty;
-      const shippingPrice = itemsPrice > 100 ? 0 : 10;
-      const taxPrice = Math.round(itemsPrice * 0.15 * 100) / 100;
+      const quantity = 1 + ((daysAgo + k) % 2);
+      const items = [{ _id: newId(), product: p._id, name: p.name, slug: p.slug, image: p.image, price: p.price, quantity }];
       const date = new Date(Date.now() - daysAgo * 86400000 + k * 3600000).toISOString();
+      n += 1;
       orders.push({
-        _id: 'sample' + ++n,
-        orderItems: [{ ...p, quantity: qty, product: p._id }],
-        shippingAddress: { fullName: 'Sample Customer', address: '1 Demo Street', city: 'Chennai', postalCode: '600001', country: 'India' },
+        _id: `sample${String(n).padStart(18, '0')}`,
+        orderItems: items,
+        shippingAddress: { fullName: 'Sample Customer', address: '1 Sample Street', city: 'Chennai', postalCode: '600001', country: 'India' },
         paymentMethod: 'PayPal',
-        itemsPrice, shippingPrice, taxPrice,
-        totalPrice: itemsPrice + shippingPrice + taxPrice,
-        user: 'u2',
-        isPaid: true, paidAt: date,
-        isDelivered: daysAgo > 3, deliveredAt: daysAgo > 3 ? date : undefined,
+        paymentResult: { id: `SAMPLE-${daysAgo}-${k}`, status: 'DEMO_SANDBOX', provider: 'demo' },
+        ...calcPrices(items),
+        user: shopperId,
+        isPaid: true,
+        paidAt: date,
+        isDelivered: daysAgo > 3,
+        deliveredAt: daysAgo > 3 ? date : undefined,
         createdAt: date,
       });
     }
@@ -61,11 +55,27 @@ function sampleOrders() {
   return orders;
 }
 
+export function seed() {
+  const createdAt = now();
+  const users = sampleUsers.map((u, i) => ({ ...u, _id: `user${String(i + 1).padStart(20, '0')}`, password: DEMO_PASSWORD, createdAt }));
+  const products = catalog.map((p, i) => ({
+    ...p,
+    _id: `prod${String(i + 1).padStart(20, '0')}`,
+    reviews: p.reviews.map((r, j) => ({ ...r, _id: `rev${i}${j}`, createdAt })),
+    createdAt,
+    updatedAt: createdAt,
+  }));
+  const shopper = users.find((u) => !u.isAdmin);
+  return { users, products, orders: sampleOrders(products, shopper._id) };
+}
+
 function load() {
   try {
     const db = JSON.parse(localStorage.getItem(DB_KEY));
     if (db && db.users && db.products && db.orders) return db;
-  } catch (e) {}
+  } catch {
+    /* fall through to a fresh seed */
+  }
   const db = seed();
   save(db);
   return db;
@@ -74,15 +84,12 @@ function load() {
 function save(db) {
   try {
     localStorage.setItem(DB_KEY, JSON.stringify(db));
-  } catch (e) {}
-}
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
+  } catch {
+    /* ignore quota errors */
   }
 }
+
+export const resetDemo = () => localStorage.removeItem(DB_KEY);
 
 const publicUser = (u) => ({
   _id: u._id,
@@ -91,27 +98,43 @@ const publicUser = (u) => ({
   isAdmin: u.isAdmin,
   token: btoa(JSON.stringify({ _id: u._id })),
 });
+const withoutPassword = ({ password: _password, ...u }) => u;
 
-function authUser(db, config) {
-  const h = config.headers || {};
-  const raw = (h.get ? h.get('authorization') : h.authorization || h.Authorization) || '';
+function authUser(db, headers = {}) {
+  const raw = (headers.get ? headers.get('authorization') : headers.authorization || headers.Authorization) || '';
   try {
-    const { _id } = JSON.parse(atob(raw.replace(/^Bearer /, '')));
+    const { _id } = JSON.parse(atob(raw.replace(/^Bearer /i, '')));
     const user = db.users.find((u) => u._id === _id);
     if (user) return user;
-  } catch (e) {}
-  throw new HttpError(401, 'Invalid Token');
+  } catch {
+    /* invalid token */
+  }
+  throw new HttpError(401, 'Authentication required');
 }
 
-function adminUser(db, config) {
-  const user = authUser(db, config);
-  if (!user.isAdmin) throw new HttpError(401, 'Invalid Admin Token');
+function adminUser(db, headers) {
+  const user = authUser(db, headers);
+  if (!user.isAdmin) throw new HttpError(403, 'Admin access required');
   return user;
 }
 
-function paginate(list, query) {
-  const page = Number(query.get('page')) || 1;
-  const pageSize = Number(query.get('pageSize')) || PAGE_SIZE;
+const required = (value, field) => {
+  if (value === undefined || value === null || String(value).trim() === '') throw new HttpError(400, `${field}: is required`);
+  return String(value).trim();
+};
+const emailOf = (value) => {
+  const email = required(value, 'email').toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'email: must be a valid email');
+  return email;
+};
+const passwordOf = (value) => {
+  if (typeof value !== 'string' || value.length < 6) throw new HttpError(400, 'password: must be at least 6 characters');
+  return value;
+};
+
+function paginate(list, query, fallback) {
+  const page = Math.max(1, Number(query.get('page')) || 1);
+  const pageSize = Math.max(1, Math.min(48, Number(query.get('pageSize')) || fallback));
   return {
     products: list.slice(pageSize * (page - 1), pageSize * page),
     countProducts: list.length,
@@ -121,19 +144,18 @@ function paginate(list, query) {
 }
 
 function searchProducts(db, q) {
-  const text = q.get('query') || '';
+  const text = (q.get('query') || '').slice(0, 100);
   const category = q.get('category') || '';
   const price = q.get('price') || '';
   const rating = q.get('rating') || '';
   const order = q.get('order') || '';
+  const [min, max] = price.split('-').map(Number);
   let list = db.products.filter(
     (p) =>
       (!text || text === 'all' || p.name.toLowerCase().includes(text.toLowerCase())) &&
       (!category || category === 'all' || p.category === category) &&
       (!rating || rating === 'all' || p.rating >= Number(rating)) &&
-      (!price ||
-        price === 'all' ||
-        (p.price >= Number(price.split('-')[0]) && p.price <= Number(price.split('-')[1])))
+      (!price || price === 'all' || Number.isNaN(min) || (p.price >= min && p.price <= max))
   );
   const sorters = {
     lowest: (a, b) => a.price - b.price,
@@ -141,8 +163,8 @@ function searchProducts(db, q) {
     toprated: (a, b) => b.rating - a.rating,
     newest: (a, b) => (b.createdAt > a.createdAt ? 1 : -1),
   };
-  list = [...list].sort(sorters[order] || (() => 0));
-  return paginate(list, q);
+  list = [...list].sort(sorters[order] || ((a, b) => (a._id < b._id ? 1 : -1)));
+  return paginate(list, q, SEARCH_PAGE_SIZE);
 }
 
 function summary(db) {
@@ -154,7 +176,9 @@ function summary(db) {
     daily[day].sales += o.totalPrice;
   });
   const cats = {};
-  db.products.forEach((p) => (cats[p.category] = (cats[p.category] || 0) + 1));
+  db.products.forEach((p) => {
+    cats[p.category] = (cats[p.category] || 0) + 1;
+  });
   return {
     users: [{ _id: null, numUsers: db.users.length }],
     orders: db.orders.length
@@ -165,7 +189,48 @@ function summary(db) {
   };
 }
 
-function route(db, method, path, query, body, config) {
+// Same rules as POST /api/orders: prices come from the catalogue.
+function createOrder(db, user, body) {
+  const items = Array.isArray(body.orderItems) ? body.orderItems : [];
+  if (!items.length) throw new HttpError(400, 'orderItems: cart is empty');
+  if (!PAYMENT_METHODS.includes(body.paymentMethod)) throw new HttpError(400, 'paymentMethod: invalid');
+  const a = body.shippingAddress || {};
+  const shippingAddress = {
+    fullName: required(a.fullName, 'shippingAddress.fullName'),
+    address: required(a.address, 'shippingAddress.address'),
+    city: required(a.city, 'shippingAddress.city'),
+    postalCode: required(a.postalCode, 'shippingAddress.postalCode'),
+    country: required(a.country, 'shippingAddress.country'),
+    location: a.location,
+  };
+  const quantities = new Map();
+  items.forEach((i) => {
+    const quantity = Math.floor(Number(i.quantity));
+    if (!(quantity >= 1 && quantity <= 99)) throw new HttpError(400, 'orderItems.quantity: invalid');
+    quantities.set(i._id, (quantities.get(i._id) || 0) + quantity);
+  });
+  const orderItems = [...quantities].map(([id, quantity]) => {
+    const p = db.products.find((x) => x._id === id);
+    if (!p) throw new HttpError(400, `Product ${id} no longer exists`);
+    if (p.countInStock < quantity) throw new HttpError(400, `Only ${p.countInStock} left of ${p.name}`);
+    return { _id: newId(), product: p._id, name: p.name, slug: p.slug, image: p.image, price: p.price, quantity };
+  });
+  const order = {
+    _id: newId(),
+    orderItems,
+    shippingAddress,
+    paymentMethod: body.paymentMethod,
+    ...calcPrices(orderItems),
+    user: user._id,
+    isPaid: false,
+    isDelivered: false,
+    createdAt: now(),
+  };
+  db.orders.push(order);
+  return order;
+}
+
+export function route(db, method, path, query, body, headers) {
   const find = (list, id, what) => {
     const item = list.find((x) => x._id === id);
     if (!item) throw new HttpError(404, `${what} Not Found`);
@@ -173,23 +238,26 @@ function route(db, method, path, query, body, config) {
   };
   let m;
 
-  // keys
-  if (path === '/api/keys/paypal') return 'sb';
+  if (path === '/api/keys/paypal') return { clientId: '', mode: 'demo' };
   if (path === '/api/keys/google') return { key: '' };
-  if (path === '/api/upload') throw new HttpError(400, 'Image upload is disabled in the live demo');
+  if (path === '/api/upload') throw new HttpError(503, 'Image upload is disabled in the live demo');
+  if (path === '/api/seed' && method === 'post') {
+    adminUser(db, headers);
+    const fresh = seed();
+    Object.assign(db, fresh);
+    return { message: 'Database reseeded', products: fresh.products.length, users: fresh.users.length, orders: fresh.orders.length };
+  }
 
   // products
   if (path === '/api/products') {
     if (method === 'get') return db.products;
     if (method === 'post') {
-      adminUser(db, config);
+      adminUser(db, headers);
       const t = Date.now();
       const product = {
-        _id: newId(), name: 'sample name ' + t, slug: 'sample-name-' + t,
-        image: PUBLIC_URL + '/images/p1.jpg', images: [], price: 0,
-        category: 'sample category', brand: 'sample brand', countInStock: 0,
-        rating: 0, numReviews: 0, reviews: [], description: 'sample description',
-        createdAt: now(), updatedAt: now(),
+        _id: newId(), name: `New product ${t}`, slug: `new-product-${t}`, image: '/images/p1.jpg', images: [],
+        price: 0, category: 'Uncategorised', brand: 'Loomline', countInStock: 0, rating: 0, numReviews: 0,
+        reviews: [], description: 'Describe this product.', createdAt: now(), updatedAt: now(),
       };
       db.products.push(product);
       return { message: 'Product Created', product };
@@ -198,8 +266,8 @@ function route(db, method, path, query, body, config) {
   if (path === '/api/products/categories') return [...new Set(db.products.map((p) => p.category))];
   if (path === '/api/products/search') return searchProducts(db, query);
   if (path === '/api/products/admin') {
-    adminUser(db, config);
-    return paginate(db.products, query);
+    adminUser(db, headers);
+    return paginate(db.products, query, ADMIN_PAGE_SIZE);
   }
   if ((m = path.match(/^\/api\/products\/slug\/(.+)$/))) {
     const product = db.products.find((p) => p.slug === decodeURIComponent(m[1]));
@@ -207,10 +275,15 @@ function route(db, method, path, query, body, config) {
     return product;
   }
   if ((m = path.match(/^\/api\/products\/([^/]+)\/reviews$/)) && method === 'post') {
-    const user = authUser(db, config);
+    const user = authUser(db, headers);
     const product = find(db.products, m[1], 'Product');
-    if (product.reviews.find((r) => r.name === user.name)) throw new HttpError(400, 'You already submitted a review');
-    const review = { _id: newId(), name: user.name, rating: Number(body.rating), comment: body.comment, createdAt: now() };
+    const rating = Number(body.rating);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new HttpError(400, 'rating: must be 1-5');
+    const comment = required(body.comment, 'comment');
+    if (product.reviews.find((r) => r.user === user._id || (!r.user && r.name === user.name))) {
+      throw new HttpError(400, 'You already submitted a review');
+    }
+    const review = { _id: newId(), user: user._id, name: user.name, rating, comment, createdAt: now() };
     product.reviews.push(review);
     product.numReviews = product.reviews.length;
     product.rating = product.reviews.reduce((a, r) => a + r.rating, 0) / product.reviews.length;
@@ -219,13 +292,30 @@ function route(db, method, path, query, body, config) {
   if ((m = path.match(/^\/api\/products\/([^/]+)$/))) {
     const product = find(db.products, m[1], 'Product');
     if (method === 'get') return product;
-    adminUser(db, config);
+    adminUser(db, headers);
     if (method === 'put') {
-      ['name', 'slug', 'price', 'image', 'images', 'category', 'brand', 'countInStock', 'description'].forEach(
-        (k) => (product[k] = body[k])
-      );
-      product.updatedAt = now();
-      return { message: 'Product Updated' };
+      const slug = required(body.slug, 'slug').toLowerCase();
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new HttpError(400, 'slug: use lowercase letters, numbers and dashes');
+      const price = Number(body.price);
+      const countInStock = Number(body.countInStock);
+      if (!(price >= 0)) throw new HttpError(400, 'price: must be 0 or more');
+      if (!Number.isInteger(countInStock) || countInStock < 0) throw new HttpError(400, 'countInStock: must be a whole number');
+      if (db.products.some((p) => p !== product && (p.slug === slug || p.name === body.name))) {
+        throw new HttpError(400, 'Another product already uses that name or slug');
+      }
+      Object.assign(product, {
+        name: required(body.name, 'name'),
+        slug,
+        price,
+        countInStock,
+        image: required(body.image, 'image'),
+        images: Array.isArray(body.images) ? body.images : [],
+        category: required(body.category, 'category'),
+        brand: required(body.brand, 'brand'),
+        description: required(body.description, 'description'),
+        updatedAt: now(),
+      });
+      return { message: 'Product Updated', product };
     }
     if (method === 'delete') {
       db.products = db.products.filter((p) => p !== product);
@@ -235,47 +325,55 @@ function route(db, method, path, query, body, config) {
 
   // users
   if (path === '/api/users/signin') {
-    const user = db.users.find((u) => u.email === body.email && u.password === body.password);
+    const email = String(body.email || '').toLowerCase();
+    const user = db.users.find((u) => u.email === email && u.password === body.password);
     if (!user) throw new HttpError(401, 'Invalid email or password');
     return publicUser(user);
   }
   if (path === '/api/users/signup') {
-    if (db.users.find((u) => u.email === body.email)) throw new HttpError(400, 'Email already registered');
-    const user = { _id: newId(), name: body.name, email: body.email, password: body.password, isAdmin: false, createdAt: now() };
+    const email = emailOf(body.email);
+    const name = required(body.name, 'name');
+    const password = passwordOf(body.password);
+    if (db.users.find((u) => u.email === email)) throw new HttpError(400, 'Email is already registered');
+    const user = { _id: newId(), name, email, password, isAdmin: false, createdAt: now() };
     db.users.push(user);
     return publicUser(user);
   }
   if (path === '/api/users/forget-password') {
-    if (!db.users.find((u) => u.email === body.email)) throw new HttpError(404, 'User not found');
-    return { message: 'Demo mode: emails are not sent. Sign in with your existing password.' };
+    emailOf(body.email);
+    return { message: 'Demo mode: no email is sent. Sign in with the demo password instead.' };
   }
   if (path === '/api/users/reset-password') throw new HttpError(400, 'Password reset emails are disabled in the live demo');
   if (path === '/api/users/profile' && method === 'put') {
-    const user = authUser(db, config);
-    user.name = body.name || user.name;
-    user.email = body.email || user.email;
-    if (body.password) user.password = body.password;
+    const user = authUser(db, headers);
+    if (body.email) {
+      const email = emailOf(body.email);
+      if (email !== user.email && db.users.some((u) => u.email === email)) throw new HttpError(400, 'Email is already registered');
+      user.email = email;
+    }
+    if (body.name) user.name = String(body.name).trim();
+    if (body.password) user.password = passwordOf(body.password);
     return publicUser(user);
   }
   if (path === '/api/users') {
-    adminUser(db, config);
-    return db.users.map(({ password, ...u }) => u);
+    adminUser(db, headers);
+    return db.users.map(withoutPassword);
   }
   if ((m = path.match(/^\/api\/users\/([^/]+)$/))) {
-    adminUser(db, config);
+    const admin = adminUser(db, headers);
     const user = find(db.users, m[1], 'User');
-    if (method === 'get') {
-      const { password, ...rest } = user;
-      return rest;
-    }
+    if (method === 'get') return withoutPassword(user);
     if (method === 'put') {
-      user.name = body.name || user.name;
-      user.email = body.email || user.email;
+      const email = emailOf(body.email);
+      if (email !== user.email && db.users.some((u) => u.email === email)) throw new HttpError(400, 'Email is already registered');
+      if (user._id === admin._id && !body.isAdmin) throw new HttpError(400, 'You cannot remove your own admin role');
+      user.name = required(body.name, 'name');
+      user.email = email;
       user.isAdmin = Boolean(body.isAdmin);
-      return { message: 'User Updated', user };
+      return { message: 'User Updated', user: withoutPassword(user) };
     }
     if (method === 'delete') {
-      if (user.email === 'admin@example.com') throw new HttpError(400, 'Can Not Delete Admin User');
+      if (user.isAdmin) throw new HttpError(400, 'Admin users cannot be deleted');
       db.users = db.users.filter((u) => u !== user);
       return { message: 'User Deleted' };
     }
@@ -284,65 +382,55 @@ function route(db, method, path, query, body, config) {
   // orders
   if (path === '/api/orders') {
     if (method === 'get') {
-      adminUser(db, config);
-      return db.orders.map((o) => {
-        const u = db.users.find((x) => x._id === o.user);
-        return { ...o, user: u ? { _id: u._id, name: u.name } : null };
-      });
+      adminUser(db, headers);
+      return db.orders
+        .map((o) => {
+          const u = db.users.find((x) => x._id === o.user);
+          return { ...o, user: u ? { _id: u._id, name: u.name } : null };
+        })
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
     }
     if (method === 'post') {
-      const user = authUser(db, config);
-      const order = {
-        _id: newId(),
-        orderItems: body.orderItems.map((x) => ({ ...x, product: x._id })),
-        shippingAddress: body.shippingAddress,
-        paymentMethod: body.paymentMethod,
-        itemsPrice: body.itemsPrice,
-        shippingPrice: body.shippingPrice,
-        taxPrice: body.taxPrice,
-        totalPrice: body.totalPrice,
-        user: user._id,
-        isPaid: false,
-        isDelivered: false,
-        createdAt: now(),
-      };
-      db.orders.push(order);
-      return { message: 'New Order Created', order };
+      const user = authUser(db, headers);
+      return { message: 'New Order Created', order: createOrder(db, user, body) };
     }
   }
   if (path === '/api/orders/summary') {
-    adminUser(db, config);
+    adminUser(db, headers);
     return summary(db);
   }
   if (path === '/api/orders/mine') {
-    const user = authUser(db, config);
-    return db.orders.filter((o) => o.user === user._id);
+    const user = authUser(db, headers);
+    return db.orders.filter((o) => o.user === user._id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   }
   if ((m = path.match(/^\/api\/orders\/([^/]+)(\/pay|\/deliver)?$/))) {
-    const user = authUser(db, config);
-    const order = find(db.orders, m[1], 'Order');
-    if (!user.isAdmin && order.user !== user._id) throw new HttpError(403, 'Not allowed to access this order');
+    const user = authUser(db, headers);
+    const order = db.orders.find((o) => o._id === m[1]);
+    if (!order || (!user.isAdmin && order.user !== user._id)) throw new HttpError(404, 'Order Not Found');
     if (!m[2] && method === 'get') return order;
     if (!m[2] && method === 'delete') {
-      adminUser(db, config);
+      adminUser(db, headers);
       db.orders = db.orders.filter((o) => o !== order);
       return { message: 'Order Deleted' };
     }
     if (m[2] === '/pay') {
+      if (order.user !== user._id) throw new HttpError(404, 'Order Not Found');
+      if (order.isPaid) throw new HttpError(400, 'Order is already paid');
       order.isPaid = true;
       order.paidAt = now();
-      order.paymentResult = { id: body.id, status: body.status, update_time: body.update_time, email_address: body.email_address };
+      order.paymentResult = { id: `DEMO-${order._id}`, status: 'DEMO_SANDBOX', update_time: now(), email_address: user.email, provider: 'demo' };
       return { message: 'Order Paid', order };
     }
     if (m[2] === '/deliver') {
-      adminUser(db, config);
+      adminUser(db, headers);
+      if (!order.isPaid) throw new HttpError(400, 'Order must be paid before delivery');
       order.isDelivered = true;
       order.deliveredAt = now();
-      return { message: 'Order Delivered' };
+      return { message: 'Order Delivered', order };
     }
   }
 
-  throw new HttpError(404, `No demo route for ${method.toUpperCase()} ${path}`);
+  throw new HttpError(404, 'Not found');
 }
 
 export function installDemoApi() {
@@ -353,12 +441,14 @@ export function installDemoApi() {
     if (typeof body === 'string') {
       try {
         body = JSON.parse(body);
-      } catch (e) {}
+      } catch {
+        /* keep raw */
+      }
     }
-    await new Promise((r) => setTimeout(r, 150)); // feel like a network call
+    await new Promise((r) => setTimeout(r, 120)); // feel like a network call
     const db = load();
     try {
-      const data = route(db, method, url.pathname.replace(/\/$/, ''), url.searchParams, body || {}, config);
+      const data = route(db, method, url.pathname.replace(/\/$/, ''), url.searchParams, body || {}, config.headers || {});
       save(db);
       return { data: JSON.parse(JSON.stringify(data)), status: 200, statusText: 'OK', headers: {}, config, request: {} };
     } catch (err) {
@@ -370,5 +460,3 @@ export function installDemoApi() {
     }
   };
 }
-
-export const isDemo = process.env.REACT_APP_DEMO === 'true';

@@ -71,7 +71,11 @@ export function createApp(options = {}) {
 
   if (fs.existsSync(frontendDist)) {
     app.use(express.static(frontendDist, { index: false, maxAge: '1h' }));
-    app.get('*', (req, res) => res.sendFile(path.join(frontendDist, 'index.html')));
+    // SPA fallback for client routes; missing assets (paths with an extension) get a real 404.
+    app.get('*', (req, res) => {
+      if (path.extname(req.path)) return res.status(404).send('Not found');
+      return res.sendFile(path.join(frontendDist, 'index.html'));
+    });
   }
 
   // eslint-disable-next-line no-unused-vars
