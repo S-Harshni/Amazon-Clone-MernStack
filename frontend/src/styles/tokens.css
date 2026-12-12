@@ -1,0 +1,72 @@
+/* Loomline design tokens. Dark-first warm charcoal with a brass accent. */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0f0e0c;
+  --bg-elev: #161411;
+  --surface: #1b1915;
+  --surface-2: #23201b;
+  --border: #2f2b25;
+  --border-strong: #433d34;
+  --text: #f4efe6;
+  --text-muted: #b0a797;
+  --text-subtle: #8a8274;
+  --accent: #e0a84e;
+  --accent-strong: #f0bd68;
+  --accent-ink: #1a1206;
+  --accent-soft: rgba(224, 168, 78, 0.12);
+  --success: #6cc794;
+  --success-soft: rgba(108, 199, 148, 0.12);
+  --danger: #f2877d;
+  --danger-soft: rgba(242, 135, 125, 0.12);
+  --info: #8fb4e8;
+  --info-soft: rgba(143, 180, 232, 0.12);
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 18px 40px -24px rgba(0, 0, 0, 0.8);
+  --img-bg: #e9e4da;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f7f4ee;
+  --bg-elev: #fbf9f5;
+  --surface: #ffffff;
+  --surface-2: #f1ece3;
+  --border: #e2dbcf;
+  --border-strong: #cdc3b3;
+  --text: #1c1915;
+  --text-muted: #5a5248;
+  --text-subtle: #6f675c;
+  --accent: #9a6514;
+  --accent-strong: #7f520e;
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(154, 101, 20, 0.1);
+  --success: #1f7a4a;
+  --success-soft: rgba(31, 122, 74, 0.1);
+  --danger: #b42318;
+  --danger-soft: rgba(180, 35, 24, 0.08);
+  --info: #2a5ea8;
+  --info-soft: rgba(42, 94, 168, 0.08);
+  --shadow: 0 18px 40px -28px rgba(60, 40, 10, 0.35);
+  --img-bg: #ece6db;
+}
+
+:root {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Fraunces Variable', ui-serif, Georgia, serif;
+  --radius-sm: 8px;
+  --radius: 14px;
+  --radius-lg: 22px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 72px;
+  --container: 1200px;
+  --header-h: 68px;
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-fast: 150ms;
+  --dur: 240ms;
+}

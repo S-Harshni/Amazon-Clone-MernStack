@@ -1,0 +1,30 @@
+# Render Blueprint (free tier). One web service: Express serves the API and the
+# built React app. Provide MONGODB_URI (e.g. a free MongoDB Atlas cluster) in
+# the Render dashboard. Not deployed automatically from this repo.
+services:
+  - type: web
+    name: loomline
+    runtime: node
+    plan: free
+    buildCommand: npm --prefix backend ci --omit=dev && npm --prefix frontend ci && npm --prefix frontend run build
+    startCommand: node backend/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: MONGODB_URI
+        sync: false
+      - key: BASE_URL
+        sync: false
+      - key: PAYPAL_CLIENT_ID
+        sync: false
+      - key: PAYPAL_CLIENT_SECRET
+        sync: false
+      - key: ALLOW_DEMO_PAYMENTS
+        value: "false"
+      - key: MAIL_PROVIDER
+        value: console
